@@ -1,5 +1,14 @@
 import React from 'react';
-import { Bug, CheckCircle2, FileCode2, Flame, Loader2, Trash2 } from 'lucide-react';
+import {
+  Bug,
+  CheckCircle2,
+  Download,
+  FileCode2,
+  Flame,
+  FlaskConical,
+  Loader2,
+  Trash2
+} from 'lucide-react';
 import type { ScenarioDescriptor } from '../types';
 
 interface SimulatorBarProps {
@@ -8,6 +17,7 @@ interface SimulatorBarProps {
   onRunScenario: (scenarioId: string) => void;
   onClear: () => void;
   onOpenPolicy: () => void;
+  onOpenTester: () => void;
   hasEvents: boolean;
 }
 
@@ -35,6 +45,7 @@ export const SimulatorBar: React.FC<SimulatorBarProps> = ({
   onRunScenario,
   onClear,
   onOpenPolicy,
+  onOpenTester,
   hasEvents
 }) => {
   return (
@@ -74,12 +85,34 @@ export const SimulatorBar: React.FC<SimulatorBarProps> = ({
 
       <button
         type="button"
+        onClick={onOpenTester}
+        title="Test custom payload against /v1/intercept"
+        className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-sky-500/50 hover:text-sky-200"
+      >
+        <FlaskConical className="h-3.5 w-3.5 text-sky-400" />
+        <span>Test</span>
+      </button>
+
+      <button
+        type="button"
         onClick={onOpenPolicy}
         className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200"
       >
         <FileCode2 className="h-3.5 w-3.5" />
         <span>Policy</span>
       </button>
+
+      <a
+        href="/v1/events/export"
+        download="aegis-audit.jsonl"
+        title="Export audit log as JSONL"
+        className={`inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200 ${
+          !hasEvents ? 'pointer-events-none opacity-35' : ''
+        }`}
+      >
+        <Download className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">JSONL</span>
+      </a>
 
       <button
         type="button"

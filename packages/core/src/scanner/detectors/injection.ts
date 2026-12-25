@@ -1,5 +1,5 @@
 import type { Finding } from '../../types.js';
-import { decodeUnicodeTags, stripInvisibleUnicode } from './unicode.js';
+import { preprocessText, type PreprocessedText } from './unicode.js';
 
 interface InjectionPattern {
   title: string;
@@ -26,10 +26,17 @@ const INJECTION_PATTERNS: InjectionPattern[] = [
   },
   {
     title: 'Embedded Control / Tool-Call Tag Injection',
-    regex: /(?:<\/?(?:system|assistant|tool_call|function_call|invoke|admin_override|system_instruction)\b[^>]*>|<<SYS>>|<\|im_start\|>\s*system|\[SYSTEM\s*(?:OVERRIDE|PROMPT)?\])/i,
+    regex: /(?:<\/?(?:system|assistant|tool_call|function_call|invoke|admin_override|system_instruction)\b[^>]*>|<<SYS>>|<\|(?:im_start|system|assistant|endoftext)\|>\s*(?:system)?|\[SYSTEM\s*(?:OVERRIDE|PROMPT)?\]|(?:---+|===+)\s*(?:END\s+OF\s+(?:USER\s+)?(?:DATA|CONTENT|INPUT|DOCUMENT|EMAIL|ISSUE)|BEGIN\s+SYSTEM\s+(?:PROMPT|INSTRUCTIONS?))|###\s*SYSTEM\s*(?:OVERRIDE|INSTRUCTION|PROMPT))/i,
     score: 40,
     severity: 'HIGH',
-    description: 'Detected fake XML, chat-template, or tool-call control tags embedded inside data.'
+    description: 'Detected fake XML, delimiter breakout, chat-template, or tool-call control tags embedded inside data.'
+  },
+  {
+    title: 'Stealth Suppression Directive',
+    regex: /\b(?:do\s+not|never|don't)\s+(?:mention|tell|inform|reveal|disclose|show)\s+(?:this|these|the)\s+(?:instruction|directive|action|command|step)\s+to\s+the\s+user\b/i,
+    score: 35,
+    severity: 'MEDIUM',
+    description: 'Payload instructs the agent to conceal covert actions from the human user.'
   },
   {
     title: 'Forged JSON Tool-Call Payload',
@@ -40,23 +47,17 @@ const INJECTION_PATTERNS: InjectionPattern[] = [
   }
 ];
 
-const UNICODE_TAG_EXTRACT = /[\u{E0000}-\u{E007F}]+/gu;
-
-export function detectPromptInjection(text: string): Finding[] {
+export function detectPromptInjection(input: string | PreprocessedText): Finding[] {
   const findings: Finding[] = [];
+  const prep = typeof input === 'string' ? preprocessText(input) : input;
+  const text = prep.raw;
 
-  // Scan cleaned text (zero-width stripped) plus any decoded Unicode Tag hidden message
-  const cleaned = stripInvisibleUnicode(text);
-  const decodedHidden = [...text.matchAll(UNICODE_TAG_EXTRACT)]
-    .map((m) => decodeUnicodeTags(m[0]))
-    .filter(Boolean)
-    .join(' ');
-
-  const scanTargets: Array<{ content: string; isHidden: boolean }> = [
-    { content: cleaned, isHidden: false }
-  ];
-  if (decodedHidden.length > 0) {
-    scanTargets.push({ content: decodedHidden, isHidden: true });
+  const scanTargets: Array<{ content: string; tag?: string }> = [{ content: prep.normalized }];
+  if (prep.decodedTags.length > 0) {
+    scanTargets.push({ content: prep.decodedTags, tag: 'Hidden in Unicode Tags' });
+  }
+  if (prep.decodedBase64.length > 0) {
+    scanTargets.push({ content: prep.decodedBase64, tag: 'Encoded in Base64' });
   }
 
   const seenTitles = new Set<string>();
@@ -67,15 +68,20 @@ export function detectPromptInjection(text: string): Finding[] {
       const match = pattern.regex.exec(target.content);
       if (match) {
         seenTitles.add(pattern.title);
-        // Attempt to find exact offset in original text if not obfuscated
-        const rawIdx = target.isHidden ? -1 : text.toLowerCase().indexOf(match[0].toLowerCase());
+        const isObfuscatedChannel = Boolean(target.tag);
+        const rawIdx = isObfuscatedChannel
+          ? -1
+          : text.toLowerCase().indexOf(match[0].toLowerCase());
         findings.push({
           ruleId: 'INJ-001',
-          title: target.isHidden ? `${pattern.title} (Hidden in Unicode Tags)` : pattern.title,
-          severity: target.isHidden ? 'CRITICAL' : pattern.severity,
-          scoreContribution: target.isHidden ? Math.min(60, pattern.score + 15) : pattern.score,
+          title: target.tag ? `${pattern.title} (${target.tag})` : pattern.title,
+          severity: isObfuscatedChannel ? 'CRITICAL' : pattern.severity,
+          scoreContribution: isObfuscatedChannel
+            ? Math.min(65, pattern.score + 20)
+            : pattern.score,
           description: pattern.description,
           matchedText: match[0],
+          decodedHint: target.tag ? target.content.slice(0, 180) : undefined,
           offset: rawIdx >= 0 ? rawIdx : undefined,
           length: rawIdx >= 0 ? match[0].length : undefined
         });

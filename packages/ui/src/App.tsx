@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Shield, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, Search, Shield, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
 import { KillChainGraph } from './components/KillChainGraph';
 import { EventInspector } from './components/EventInspector';
 import { SimulatorBar } from './components/SimulatorBar';
 import { PolicyViewer } from './components/PolicyViewer';
+import { PayloadTester } from './components/PayloadTester';
 import type {
   AegisConfig,
   AgentTaintState,
+  EventStatus,
   FirewallEvent,
   FirewallMode,
   FirewallStats,
@@ -59,6 +61,9 @@ export const App: React.FC = () => {
   const [connected, setConnected] = useState(false);
   const [runningScenario, setRunningScenario] = useState<string | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [testerModalOpen, setTesterModalOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | EventStatus>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
 
   const fetchInitialState = useCallback(async () => {
@@ -213,6 +218,34 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (policyModalOpen) setPolicyModalOpen(false);
+        else if (testerModalOpen) setTesterModalOpen(false);
+        else if (selectedEventId) setSelectedEventId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [policyModalOpen, testerModalOpen, selectedEventId]);
+
+  const filteredEvents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return events.filter((evt) => {
+      if (statusFilter !== 'ALL' && evt.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        evt.fromAgent.toLowerCase().includes(q) ||
+        (evt.toAgent ?? '').toLowerCase().includes(q) ||
+        evt.toolName.toLowerCase().includes(q) ||
+        evt.ruleId.toLowerCase().includes(q) ||
+        evt.reason.toLowerCase().includes(q) ||
+        evt.findings.some((f) => f.ruleId.toLowerCase().includes(q))
+      );
+    });
+  }, [events, statusFilter, searchQuery]);
+
   const selectedEvent = events.find((e) => e.id === selectedEventId) ?? null;
   const isEnforcing = (policy?.mode ?? 'enforce') === 'enforce';
 
@@ -307,6 +340,7 @@ export const App: React.FC = () => {
           onRunScenario={handleRunScenario}
           onClear={handleClear}
           onOpenPolicy={() => setPolicyModalOpen(true)}
+          onOpenTester={() => setTesterModalOpen(true)}
           hasEvents={events.length > 0}
         />
       </header>
@@ -336,15 +370,71 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {/* Filter & Search Toolbar */}
+          {events.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/70 bg-[#0A0A0D] px-5 py-2">
+              <div className="flex items-center gap-1">
+                {(['ALL', 'BLOCKED', 'TAINTED', 'CLEAN'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setStatusFilter(status)}
+                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase transition-colors ${
+                      statusFilter === status
+                        ? status === 'BLOCKED'
+                          ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
+                          : status === 'TAINTED'
+                            ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                            : status === 'CLEAN'
+                              ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/35'
+                              : 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-500 hover:text-zinc-300'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter agent, tool, rule (EXF-001)..."
+                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 py-1 pl-7 pr-2.5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-600 outline-none focus:border-zinc-600"
+                />
+              </div>
+            </div>
+          )}
+
           {/* Kill-Chain Flow */}
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <KillChainGraph
-              events={events}
-              selectedEventId={selectedEventId}
-              onSelectEvent={(evt) => setSelectedEventId(evt.id)}
-              scenarios={scenarios}
-              onRunScenario={handleRunScenario}
-            />
+            {events.length > 0 && filteredEvents.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+                <p className="text-xs font-medium text-zinc-400">
+                  No hops match the current filter.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('ALL');
+                    setSearchQuery('');
+                  }}
+                  className="mt-3 rounded border border-zinc-800 bg-zinc-950 px-3 py-1 font-mono text-[11px] text-zinc-300 hover:border-zinc-600"
+                >
+                  Reset filters
+                </button>
+              </div>
+            ) : (
+              <KillChainGraph
+                events={filteredEvents}
+                selectedEventId={selectedEventId}
+                onSelectEvent={(evt) => setSelectedEventId(evt.id)}
+                scenarios={scenarios}
+                onRunScenario={handleRunScenario}
+              />
+            )}
           </div>
 
           {/* Subtle Status Footer */}
@@ -363,13 +453,23 @@ export const App: React.FC = () => {
           </footer>
         </main>
 
-        {/* Right Drawer — Hop Inspector */}
+        {/* Right Drawer — Hop Inspector (Desktop fixed + Mobile slide-over) */}
         <div className="hidden w-[390px] shrink-0 md:block lg:w-[420px]">
           <EventInspector
             event={selectedEvent}
             onClose={() => setSelectedEventId(null)}
           />
         </div>
+        {selectedEvent && (
+          <div className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-sm md:hidden">
+            <div className="h-full w-full max-w-md shadow-2xl">
+              <EventInspector
+                event={selectedEvent}
+                onClose={() => setSelectedEventId(null)}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Policy Modal */}
@@ -379,6 +479,13 @@ export const App: React.FC = () => {
         policyYaml={policyYaml}
         onClose={() => setPolicyModalOpen(false)}
         onChangeMode={handleChangeMode}
+      />
+
+      {/* Interactive Payload Tester Modal */}
+      <PayloadTester
+        open={testerModalOpen}
+        onClose={() => setTesterModalOpen(false)}
+        onEventCreated={(evt) => setSelectedEventId(evt.id)}
       />
     </div>
   );

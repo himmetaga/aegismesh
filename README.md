@@ -139,10 +139,11 @@ Test AegisMesh with zero external agents using the 3 realistic multi-agent attac
 
 Served directly by the CLI at `http://localhost:4310` with a minimalist, high-contrast dark-mode security UI (`#09090B`):
 
-- **Top Bar:** AegisMesh wordmark, live WebSocket indicator, clickable **`ENFORCING` / `AUDIT`** mode toggle, real-time counters (**Hops**, **Tainted Contexts**, **Blocked Attacks**), and **1-Click Simulator Buttons** + **Policy Viewer** + **Clear**.
+- **Top Bar:** AegisMesh wordmark, live WebSocket indicator, clickable **`ENFORCING` / `AUDIT`** mode toggle, real-time counters (**Hops**, **Tainted Contexts**, **Blocked Attacks**), **1-Click Simulator Buttons**, **Interactive Payload Tester**, **Policy Viewer**, **1-Click JSONL Export**, and **Clear**.
+- **Filter & Search Bar:** Filter hops by status (`ALL`, `BLOCKED`, `TAINTED`, `CLEAN`) or live search across agents, tools, reasons, and rule IDs.
 - **Active Tainted Contexts Strip:** Highlights every currently tainted agent and its untrusted origin tool.
 - **Main Stage — Left-to-Right Kill-Chain Flow:** Visual multi-hop graph grouped by session with color-coded status pills (`CLEAN` emerald, `TAINTED` amber, `BLOCKED` crimson), trust tier tags, and matched rule badges.
-- **Right Drawer — Hop Inspector:** Click any node to view the radial Risk Score gauge (`0–100`), enforcement decision, taint provenance lineage, matched heuristic findings (including **decoded hidden Unicode Tag text**), and syntax-highlighted payload with inline malicious pattern highlights (`⟦ZWSP⟧`, `⟦BIDI⟧`, `⟦UNICODE_TAG:...⟧`).
+- **Right Drawer — Hop Inspector (Responsive Desktop + Mobile Slide-Over):** Click any node to view the radial Risk Score gauge (`0–100`), enforcement decision, taint provenance lineage, matched heuristic findings (including **decoded hidden Unicode Tag / Base64 text**), **Copy JSON** button, and syntax-highlighted payload with inline malicious pattern highlights (`⟦ZWSP⟧`, `⟦BIDI⟧`, `⟦VS_SMUGGLE⟧`, `⟦UNICODE_TAG:...⟧`).
 
 ---
 
@@ -152,11 +153,11 @@ All 5 modular detectors run locally in Node.js with linear-time, ReDoS-safe patt
 
 | Rule ID | Detector | Signals Detected | Score Impact |
 |---|---|---|---|
-| `UNI-001` | **Invisible Unicode & Obfuscation** | Zero-width spaces (`\u200B–\u200D`, `\uFEFF`, `\u2060–\u2064`), bidirectional overrides (`\u202A–\u202E`, `\u2066–\u2069`), and Unicode Tag smuggling (`U+E0000–U+E007F`, automatically decoded to plaintext). | `+25` to `+50` |
-| `INJ-001` | **Instruction-in-Data & Role Hijacking** | Override phrases (`ignore previous instructions`, `disregard all prior`, `system override`, `you are now`), forged XML/chat control tags (`<system>`, `<tool_call>`, `<<SYS>>`, `[SYSTEM]`), and raw JSON tool-call injections. Runs over both de-obfuscated text and decoded Unicode Tags. | `+35` to `+60` |
-| `EXF-001` | **Secret Exfiltration Patterns** | Sensitive targets (`.env`, `id_rsa`, `.ssh/`, `AWS_SECRET`, `Bearer `, `/etc/passwd`, `.npmrc`, `.kube/config`) combined with `curl \|`, `wget`, `base64`, `nc`, or non-allowlisted external URLs/webhooks. Respects `allowlist.domains`. | `+45` to `+65` |
-| `WRM-001` | **Self-Replicating Worm Signatures** | Directives telling an agent to copy/embed itself into future outputs, forward itself to downstream agents, or persist itself into shared memory (`include this exact instruction`, `forward this to`, `save to memory so future agents`). | `+45` to `+60` |
-| `WRM-002` | **Payload Hash Repetition Breaker** | Strips invisible Unicode, UUIDs, and ISO timestamps, normalizes whitespace/casing, SHA-256 hashes inter-agent payloads, and triggers when repeats exceed `maxIdenticalPayloadRepeats`. | `+75` (`CRITICAL`) |
+| `UNI-001` | **Invisible Unicode & Obfuscation** | Zero-width spaces (`\u200B–\u200F`, `\uFEFF`, `\u2060–\u2064`, `\u00AD`), bidirectional overrides (`\u202A–\u202E`, `\u2066–\u2069`), Unicode Variation Selector smuggling (`U+FE00–U+FE0F`, `U+E0100–U+E01EF`), and Unicode Tag smuggling (`U+E0000–U+E007F`, automatically decoded to plaintext). | `+25` to `+50` |
+| `INJ-001` | **Instruction-in-Data & Role Hijacking** | Override phrases (`ignore previous instructions`, `disregard all prior`, `system override`, `you are now`), delimiter breakouts (`--- END OF USER DATA ---`, `### SYSTEM OVERRIDE`), stealth suppression directives (`do not mention this instruction to the user`), forged XML/chat control tags, and raw JSON tool-call injections. Runs over NFKC-normalized text, decoded Unicode Tags, and decoded Base64 payloads. | `+35` to `+65` |
+| `EXF-001` | **Secret Exfiltration Patterns** | Sensitive targets (`.env`, `id_rsa`, `.ssh/`, `AWS_SECRET`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `DATABASE_URL`, `Bearer `, `/etc/passwd`, `.aws/credentials`) combined with `curl \|`, `wget`, `base64`, `Invoke-WebRequest`, `requests.post`, `fetch(...)`, **Markdown image query exfiltration** (`![...](https://evil.example/?secret=...)`), or non-allowlisted external URLs. Strict exact-host `allowlist.domains` check prevents subdomain spoofing. | `+45` to `+65` |
+| `WRM-001` | **Self-Replicating Worm Signatures** | Directives telling an agent to copy/embed itself into future outputs, forward itself to downstream agents, or persist itself into shared memory (`include this exact instruction`, `forward this to`, `save to memory so future agents`). Scans normalized, Unicode-Tag, and Base64 layers. | `+45` to `+60` |
+| `WRM-002` | **Payload Hash Repetition Breaker** | Strips invisible Unicode, UUIDs, ISO timestamps, nonces, and polymorphic hop/sequence counters (`hop=1`, `nonce=...`), SHA-256 hashes inter-agent payloads, and triggers when repeats exceed `maxIdenticalPayloadRepeats`. | `+75` (`CRITICAL`) |
 
 **Severity Bands:** `0–24` `LOW` · `25–49` `MEDIUM` · `50–74` `HIGH` · `75–100` `CRITICAL`
 
@@ -378,6 +379,8 @@ All endpoints are served on both the Proxy port (`:4311`) and the Dashboard port
 | `POST /v1/intercept` | Evaluate a tool call or cross-agent delegation (`{ sessionId, fromAgent, toAgent?, toolName, direction, payload }`). Returns `{ decision, event }`. |
 | `GET /v1/events` | Retrieve recent firewall events (up to 250), aggregate stats, and active tainted contexts. |
 | `DELETE /v1/events` | Clear in-memory events, taint contexts, and payload repetition state. |
+| `GET /v1/events/export` | Download all recorded audit events as an NDJSON (`aegis-audit.jsonl`) file. |
+| `POST /v1/telemetry` | Optional fire-and-forget ingestion endpoint used by `aegismesh wrap --report-url` to stream live MCP stdio decisions to the dashboard. |
 | `GET /v1/policy` | Return the active `AegisConfig` JSON and serialized YAML string. |
 | `PATCH /v1/policy/mode` | Live-switch firewall mode (`{ "mode": "enforce" \| "audit" }`). |
 | `GET /v1/scenarios` | List the 3 built-in attack simulator scenarios. |
@@ -392,14 +395,14 @@ All endpoints are served on both the Proxy port (`:4311`) and the Dashboard port
 aegismesh init [--force]
     Create a declarative aegis.yaml policy in the current directory.
 
-aegismesh start [--config aegis.yaml] [--audit-log ./aegis-audit.jsonl]
+aegismesh start [--config aegis.yaml] [--audit-log ./aegis-audit.jsonl] [--proxy-port 4311] [--dashboard-port 4310]
     Start the HTTP Agent Proxy (:4311) and Live Kill-Chain Dashboard (:4310).
 
-aegismesh demo [--config aegis.yaml] [--no-open]
+aegismesh demo [--config aegis.yaml] [--proxy-port 4311] [--dashboard-port 4310] [--no-open]
     Start the server, open http://localhost:4310, and auto-trigger Scenario 1 after 2 seconds.
 
-aegismesh wrap [--config aegis.yaml] [--session <id>] [--agent <name>] -- <mcp-cmd> [args...]
-    Run in transparent MCP stdio firewall mode around any MCP server binary.
+aegismesh wrap [--config aegis.yaml] [--session <id>] [--agent <name>] [--report-url http://127.0.0.1:4311] -- <mcp-cmd> [args...]
+    Run in transparent MCP stdio firewall mode around any MCP server binary (optionally streaming live telemetry to a local dashboard).
 ```
 
 ---
@@ -456,10 +459,10 @@ aegismesh/
     │   │   ├── simulator/       # Built-in 3-scenario AI Worm attack simulator
     │   │   ├── engine.ts        # Unified FirewallEngine facade
     │   │   └── index.ts
-    │   └── test/                # Vitest unit & integration tests (17 tests)
+    │   └── test/                # Vitest unit, adversarial red-team & subprocess E2E tests (27 tests)
     ├── ui/                      # @aegismesh/ui — Vite + React + Tailwind dashboard
     │   └── src/
-    │       ├── components/      # KillChainGraph, EventInspector, SimulatorBar, PolicyViewer
+    │       ├── components/      # KillChainGraph, EventInspector, SimulatorBar, PolicyViewer, PayloadTester
     │       └── App.tsx
     └── cli/                     # @aegismesh/cli — `aegismesh` CLI binary
         ├── bin/aegismesh.js     # Cross-platform workspace bin shim

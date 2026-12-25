@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   Clock,
+  Copy,
   Fingerprint,
   GitBranch,
   ShieldAlert,
@@ -29,15 +31,17 @@ function renderHighlightedPayload(raw: string, findings: Finding[]): React.React
       }
       return `⟦UNICODE_TAG:${decoded || 'HIDDEN'}⟧`;
     })
-    .replace(/[\u200B-\u200D\uFEFF]/g, '⟦ZWSP⟧')
+    .replace(/[\u200B-\u200F\uFEFF\u2060-\u2064\u00AD\u180E]/g, '⟦ZWSP⟧')
+    .replace(/[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]{4,}/gu, '⟦VS_SMUGGLE⟧')
     .replace(/[\u202A-\u202E\u2066-\u2069]/g, '⟦BIDI⟧');
 
   const terms = [
     ...new Set([
       ...findings
         .map((f) => f.matchedText)
-        .filter((t) => t && t.trim().length >= 3 && !/^[\u200B-\u200D\uFEFF\u202A-\u202E\u{E0000}-\u{E007F}]+$/u.test(t)),
+        .filter((t) => t && t.trim().length >= 3 && !/^[\u200B-\u200F\uFEFF\u202A-\u202E\uFE00-\uFE0F\u{E0000}-\u{E01EF}]+$/u.test(t)),
       '⟦ZWSP⟧',
+      '⟦VS_SMUGGLE⟧',
       '⟦BIDI⟧'
     ])
   ];
@@ -119,6 +123,8 @@ const RiskGauge: React.FC<{ score: number; severity: FirewallEvent['severity'] }
 };
 
 export const EventInspector: React.FC<EventInspectorProps> = ({ event, onClose }) => {
+  const [copied, setCopied] = useState(false);
+
   if (!event) {
     return (
       <aside className="flex h-full flex-col items-center justify-center border-l border-zinc-800/80 bg-[#0B0B0E] p-6 text-center">
@@ -134,6 +140,12 @@ export const EventInspector: React.FC<EventInspectorProps> = ({ event, onClose }
 
   const isBlocked = event.status === 'BLOCKED';
   const isTainted = event.status === 'TAINTED';
+
+  const handleCopyJson = () => {
+    void navigator.clipboard?.writeText(JSON.stringify(event, null, 2));
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
+  };
 
   return (
     <aside className="flex h-full flex-col border-l border-zinc-800/80 bg-[#0B0B0E]">
@@ -155,14 +167,34 @@ export const EventInspector: React.FC<EventInspectorProps> = ({ event, onClose }
             </span>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-          aria-label="Close inspector"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleCopyJson}
+            title="Copy event JSON"
+            className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10px] text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" />
+                <span className="text-emerald-300">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>JSON</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+            aria-label="Close inspector"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* Scrollable Body */}

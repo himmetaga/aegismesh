@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { FirewallEngine } from '../engine.js';
+import type { FirewallEvent } from '../types.js';
 
 export const AEGIS_JSONRPC_BLOCKED_CODE = -32001;
 
@@ -28,6 +29,7 @@ export interface McpStdioProxyOptions {
   serverIn: Writable;
   serverOut: Readable;
   logStream?: Writable;
+  reportUrl?: string;
 }
 
 export class McpStdioProxy {
@@ -39,6 +41,7 @@ export class McpStdioProxy {
   private readonly serverIn: Writable;
   private readonly serverOut: Readable;
   private readonly logStream?: Writable;
+  private readonly reportUrl?: string;
   private readonly pendingCalls = new Map<string, PendingToolCall>();
   private clientBuffer = '';
   private serverBuffer = '';
@@ -53,6 +56,7 @@ export class McpStdioProxy {
     this.serverIn = options.serverIn;
     this.serverOut = options.serverOut;
     this.logStream = options.logStream;
+    this.reportUrl = options.reportUrl ? options.reportUrl.replace(/\/+$/, '') : undefined;
   }
 
   public start(): void {
@@ -61,6 +65,9 @@ export class McpStdioProxy {
 
     this.clientIn.on('data', this.onClientData);
     this.serverOut.on('data', this.onServerData);
+    if (this.reportUrl) {
+      this.engine.auditLogger.on('event', this.forwardTelemetry);
+    }
   }
 
   public stop(): void {
@@ -69,7 +76,28 @@ export class McpStdioProxy {
 
     this.clientIn.off('data', this.onClientData);
     this.serverOut.off('data', this.onServerData);
+    if (this.reportUrl) {
+      this.engine.auditLogger.off('event', this.forwardTelemetry);
+    }
   }
+
+  private forwardTelemetry = (event: FirewallEvent): void => {
+    if (!this.reportUrl) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
+    fetch(`${this.reportUrl}/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(event),
+      signal: controller.signal
+    })
+      .catch(() => {
+        // Non-blocking telemetry: never disrupt MCP stdio transport
+      })
+      .finally(() => {
+        clearTimeout(timer);
+      });
+  };
 
   private log(message: string): void {
     if (this.logStream) {
@@ -225,15 +253,22 @@ export interface SpawnWrappedMcpOptions {
   clientIn?: Readable;
   clientOut?: Writable;
   logStream?: Writable;
+  reportUrl?: string;
 }
 
 export function spawnWrappedMcpServer(options: SpawnWrappedMcpOptions): {
   child: ChildProcess;
   proxy: McpStdioProxy;
 } {
+  // Avoid shell: true when spawning direct executables (e.g. node.exe or paths with spaces).
+  // Only use shell on Windows for bare .cmd shims like `npx` / `npm` where Windows requires cmd.exe.
+  const isWin = process.platform === 'win32';
+  const needsWindowsShell =
+    isWin && !/[\\/]/.test(options.command) && !/\.exe$/i.test(options.command);
+
   const child = spawn(options.command, options.args, {
     stdio: ['pipe', 'pipe', 'pipe'],
-    shell: process.platform === 'win32'
+    shell: needsWindowsShell
   });
 
   if (!child.stdin || !child.stdout) {
@@ -255,7 +290,8 @@ export function spawnWrappedMcpServer(options: SpawnWrappedMcpOptions): {
     clientOut: options.clientOut ?? process.stdout,
     serverIn: child.stdin,
     serverOut: child.stdout,
-    logStream
+    logStream,
+    reportUrl: options.reportUrl
   });
 
   proxy.start();

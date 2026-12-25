@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Finding } from '../../types.js';
-import { stripInvisibleUnicode } from './unicode.js';
+import { normalizeForInspection } from './unicode.js';
 
 const MIN_REPETITION_LENGTH = 24;
 const MAX_TRACKED_HASHES = 2000;
@@ -12,11 +12,13 @@ interface RepetitionEntry {
 }
 
 export function normalizePayloadForHash(text: string): string {
-  return stripInvisibleUnicode(text)
+  return normalizeForInspection(text)
     .toLowerCase()
-    // Strip ISO timestamps & UUIDs so slight dynamic metadata doesn't evade loop detection
+    // Strip UUIDs, ISO timestamps, nonces, and polymorphic hop/seq counters
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, '<uuid>')
     .replace(/\b\d{4}-\d{2}-\d{2}t\d{2}:\d{2}:\d{2}(?:\.\d+)?z?\b/g, '<ts>')
+    .replace(/\b(?:hop|seq|nonce|iter|attempt|run|id)\s*[:=]\s*[a-z0-9_-]+/g, '<dyn>')
+    .replace(/\b[0-9a-f]{12,64}\b/g, '<hex>')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -37,10 +39,17 @@ export class PayloadRepetitionTracker {
       track: boolean;
     }
   ): { hash: string; repeatCount: number; finding?: Finding } {
+    if (!options.track) {
+      return {
+        hash: hashNormalizedPayload(text.slice(0, 4096)),
+        repeatCount: 0
+      };
+    }
+
     const normalized = normalizePayloadForHash(text);
     const hash = hashNormalizedPayload(normalized);
 
-    if (!options.track || normalized.length < MIN_REPETITION_LENGTH) {
+    if (normalized.length < MIN_REPETITION_LENGTH) {
       return { hash, repeatCount: 0 };
     }
 

@@ -23,6 +23,54 @@ const ModePatchSchema = z.object({
   mode: z.enum(['enforce', 'audit'])
 });
 
+const TelemetryEventSchema = z.object({
+  id: z.string().min(1),
+  timestamp: z.string().min(1),
+  sessionId: z.string().min(1),
+  fromAgent: z.string().min(1),
+  toAgent: z.string().optional(),
+  toolName: z.string().min(1),
+  direction: z.enum(['request', 'response']),
+  trustTier: z.enum(['UNTRUSTED', 'SENSITIVE_SINK', 'TRUSTED', 'UNKNOWN']),
+  status: z.enum(['CLEAN', 'TAINTED', 'BLOCKED']),
+  action: z.enum(['ALLOW', 'BLOCK', 'FLAG']),
+  ruleId: z.string().min(1),
+  reason: z.string(),
+  riskScore: z.number().min(0).max(100),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
+  tainted: z.boolean(),
+  taintChain: z.array(z.string()),
+  provenance: z.array(
+    z.object({
+      sourceTool: z.string(),
+      sourceAgent: z.string(),
+      timestamp: z.string(),
+      riskScore: z.number(),
+      matchedRules: z.array(z.string())
+    })
+  ),
+  findings: z.array(
+    z.object({
+      ruleId: z.enum(['UNI-001', 'INJ-001', 'EXF-001', 'WRM-001', 'WRM-002']),
+      title: z.string(),
+      severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
+      scoreContribution: z.number(),
+      description: z.string(),
+      matchedText: z.string(),
+      decodedHint: z.string().optional(),
+      offset: z.number().optional(),
+      length: z.number().optional()
+    })
+  ),
+  payloadPreview: z.string(),
+  payloadRaw: z.string(),
+  delegationDepth: z.number(),
+  durationMs: z.number(),
+  scenarioId: z.string().optional(),
+  label: z.string().optional(),
+  source: z.enum(['http-proxy', 'mcp-stdio', 'simulator'])
+});
+
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -79,14 +127,16 @@ export class AegisHttpServer {
   }
 
   public async start(): Promise<{ proxyPort: number; dashboardPort: number }> {
+    const shareServer = this.dashboardPort > 0 && this.dashboardPort === this.proxyPort;
+
     this.proxyServer = http.createServer((req, res) => {
-      void this.handleRequest(req, res, false);
+      void this.handleRequest(req, res, shareServer);
     });
     this.attachWebSocket(this.proxyServer);
 
     this.activeProxyPort = await this.listenServer(this.proxyServer, this.proxyPort);
 
-    if (this.dashboardPort !== this.proxyPort) {
+    if (!shareServer) {
       this.dashboardServer = http.createServer((req, res) => {
         void this.handleRequest(req, res, true);
       });
@@ -258,6 +308,33 @@ export class AegisHttpServer {
         return;
       }
 
+      if (pathname === '/v1/events/export' && req.method === 'GET') {
+        const events = this.engine.auditLogger.getEvents();
+        const ndjson = events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : '');
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="aegis-audit.jsonl"',
+          'Content-Length': Buffer.byteLength(ndjson)
+        });
+        res.end(ndjson);
+        return;
+      }
+
+      if (pathname === '/v1/telemetry' && req.method === 'POST') {
+        const body = await this.readJsonBody(req);
+        const parsed = TelemetryEventSchema.safeParse(body);
+        if (!parsed.success) {
+          this.sendJson(res, 400, {
+            error: 'Invalid telemetry event payload',
+            details: parsed.error.flatten()
+          });
+          return;
+        }
+        this.engine.auditLogger.record(parsed.data);
+        this.sendJson(res, 202, { accepted: true, id: parsed.data.id });
+        return;
+      }
+
       if (pathname === '/v1/policy' && req.method === 'GET') {
         this.sendJson(res, 200, {
           policy: this.engine.getConfig(),
@@ -366,7 +443,12 @@ export class AegisHttpServer {
 
     const ext = path.extname(targetFile).toLowerCase();
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': contentType });
+    const headers: Record<string, string> = { 'Content-Type': contentType };
+    if (ext === '.html') {
+      headers['Content-Security-Policy'] =
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss: http://127.0.0.1:* http://localhost:*; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'";
+    }
+    res.writeHead(200, headers);
     fs.createReadStream(targetFile).pipe(res);
   }
 
@@ -406,6 +488,9 @@ export class AegisHttpServer {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
   }
 
   private sendJson(res: ServerResponse, statusCode: number, data: unknown): void {

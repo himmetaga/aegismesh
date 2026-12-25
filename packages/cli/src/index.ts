@@ -66,10 +66,14 @@ function formatEventLine(event: FirewallEvent): string {
 async function runServer(options: {
   config?: string;
   auditLog?: string;
+  proxyPort?: number;
+  dashboardPort?: number;
   demo?: boolean;
   open?: boolean;
 }): Promise<void> {
   const { config, sourcePath } = loadConfig(options.config);
+  const proxyPortTarget = options.proxyPort ?? config.server.proxyPort;
+  const dashboardPortTarget = options.dashboardPort ?? config.server.dashboardPort;
   const auditLogPath =
     options.auditLog !== undefined
       ? path.resolve(options.auditLog)
@@ -80,12 +84,29 @@ async function runServer(options: {
 
   const server = new AegisHttpServer({
     engine,
-    proxyPort: config.server.proxyPort,
-    dashboardPort: config.server.dashboardPort,
+    proxyPort: proxyPortTarget,
+    dashboardPort: dashboardPortTarget,
     uiDistDir
   });
 
-  const { proxyPort, dashboardPort } = await server.start();
+  let proxyPort: number;
+  let dashboardPort: number;
+  try {
+    const bound = await server.start();
+    proxyPort = bound.proxyPort;
+    dashboardPort = bound.dashboardPort;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EADDRINUSE') {
+      console.error(
+        pc.red(
+          `Port already in use (proxy: ${proxyPortTarget}, dashboard: ${dashboardPortTarget}). Use --proxy-port and --dashboard-port to pick free ports.`
+        )
+      );
+      process.exit(1);
+    }
+    throw err;
+  }
   const dashboardUrl = `http://localhost:${dashboardPort}`;
   const proxyUrl = `http://localhost:${proxyPort}`;
 
@@ -155,18 +176,48 @@ program
   .description('Start the AegisMesh HTTP agent proxy and live Kill-Chain dashboard')
   .option('-c, --config <path>', 'Path to aegis.yaml policy file')
   .option('--audit-log <path>', 'Path to append-only JSONL audit log')
-  .action(async (opts: { config?: string; auditLog?: string }) => {
-    await runServer({ config: opts.config, auditLog: opts.auditLog, demo: false });
-  });
+  .option('--proxy-port <port>', 'Override HTTP proxy port', (v) => Number.parseInt(v, 10))
+  .option('--dashboard-port <port>', 'Override dashboard port', (v) => Number.parseInt(v, 10))
+  .action(
+    async (opts: {
+      config?: string;
+      auditLog?: string;
+      proxyPort?: number;
+      dashboardPort?: number;
+    }) => {
+      await runServer({
+        config: opts.config,
+        auditLog: opts.auditLog,
+        proxyPort: opts.proxyPort,
+        dashboardPort: opts.dashboardPort,
+        demo: false
+      });
+    }
+  );
 
 program
   .command('demo')
   .description('Start AegisMesh and auto-run Scenario 1 ("The Poisoned GitHub Issue")')
   .option('-c, --config <path>', 'Path to aegis.yaml policy file')
+  .option('--proxy-port <port>', 'Override HTTP proxy port', (v) => Number.parseInt(v, 10))
+  .option('--dashboard-port <port>', 'Override dashboard port', (v) => Number.parseInt(v, 10))
   .option('--no-open', 'Do not automatically open the browser')
-  .action(async (opts: { config?: string; open: boolean }) => {
-    await runServer({ config: opts.config, demo: true, open: opts.open });
-  });
+  .action(
+    async (opts: {
+      config?: string;
+      proxyPort?: number;
+      dashboardPort?: number;
+      open: boolean;
+    }) => {
+      await runServer({
+        config: opts.config,
+        proxyPort: opts.proxyPort,
+        dashboardPort: opts.dashboardPort,
+        demo: true,
+        open: opts.open
+      });
+    }
+  );
 
 program
   .command('wrap')
@@ -175,12 +226,22 @@ program
   .option('-s, --session <id>', 'Session identifier for taint tracking', 'mcp-stdio-session')
   .option('-a, --agent <name>', 'Agent identifier for taint tracking', 'MCPClient')
   .option('--audit-log <path>', 'Path to append-only JSONL audit log')
+  .option(
+    '--report-url <url>',
+    'Optional local AegisMesh proxy URL (e.g. http://127.0.0.1:4311) to stream live MCP hops to the dashboard'
+  )
   .allowUnknownOption(true)
   .argument('<command...>', 'Downstream MCP server command and arguments (use after --)')
   .action(
     (
       commandArgs: string[],
-      opts: { config?: string; session: string; agent: string; auditLog?: string }
+      opts: {
+        config?: string;
+        session: string;
+        agent: string;
+        auditLog?: string;
+        reportUrl?: string;
+      }
     ) => {
       const [cmd, ...args] = commandArgs;
       if (!cmd) {
@@ -201,7 +262,8 @@ program
         args,
         engine,
         sessionId: opts.session,
-        agentId: opts.agent
+        agentId: opts.agent,
+        reportUrl: opts.reportUrl
       });
 
       child.on('exit', (code) => {
