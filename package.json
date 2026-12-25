@@ -1,0 +1,42 @@
+{
+  "name": "aegismesh",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Production-grade Multi-Agent & MCP Security Firewall (AI Worm & Promptware Shield)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/himmetaga/aegismesh.git"
+  },
+  "keywords": [
+    "ai-security",
+    "mcp",
+    "model-context-protocol",
+    "multi-agent",
+    "prompt-injection",
+    "ai-worm",
+    "firewall",
+    "taint-tracking",
+    "llm-security"
+  ],
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @aegismesh/core && npm run build -w @aegismesh/ui && npm run build -w @aegismesh/cli",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b packages/core packages/cli && npm run typecheck -w @aegismesh/ui",
+    "demo": "node packages/cli/dist/index.js demo",
+    "start": "node packages/cli/dist/index.js start",
+    "dev:ui": "npm run dev -w @aegismesh/ui"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
